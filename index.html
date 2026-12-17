@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#07111f">
+<meta name="description" content="J.A.R.V.I.S — Assistente de inteligência artificial">
+<title>J.A.R.V.I.S — AI Studio</title>
+<link rel="manifest" href="/static/manifest.json">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <div class="brand"><div class="orb">⌁</div><div><b>J.A.R.V.I.S</b><small>AI STUDIO</small></div></div>
+    <span class="status"><i></i> ONLINE</span>
+  </header>
+  <main id="chat" class="chat">
+    <section class="welcome" id="welcome">
+      <div class="core"><span>AI</span></div>
+      <h1>Como posso ajudar hoje?</h1>
+      <p>Seu assistente inteligente, onde você estiver.</p>
+      <div class="suggestions">
+        <button data-prompt="Explique um assunto de forma simples e com exemplos.">✧ Explicar um assunto</button>
+        <button data-prompt="Ajude-me a criar um plano passo a passo.">⚡ Criar um plano</button>
+        <button data-prompt="Ajude-me a escrever ou revisar um texto.">✎ Escrever um texto</button>
+      </div>
+    </section>
+  </main>
+  <form id="composer" class="composer">
+    <textarea id="message" rows="1" placeholder="Converse com o JARVIS..." maxlength="12000"></textarea>
+    <button id="send" type="submit">ENVIAR ↑</button>
+  </form>
+  <footer>J.A.R.V.I.S AI Studio · Respostas geradas por IA podem conter erros.</footer>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>

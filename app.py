@@ -26,6 +26,7 @@ SYSTEM_PROMPT = (
 try:
     if not firebase_admin._apps:
         service_account_json = os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON", "").strip()
+        print("FIREBASE VAR PRESENTE:", bool(service_account_json))
 
         if service_account_json:
             service_account = json.loads(service_account_json)

@@ -1,3 +1,4 @@
+
 <!doctype html>
 <html lang="pt-BR">
 <head>
@@ -10,11 +11,31 @@
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<div class="app">
+
+<div id="login-screen" style="display:flex;min-height:100vh;align-items:center;justify-content:center;background:#07111f;color:white;text-align:center;padding:24px">
+  <div>
+    <div style="font-size:48px;color:#67eaff">⌁</div>
+    <h1>J.A.R.V.I.S</h1>
+    <p>Entre para acessar seu assistente pessoal.</p>
+    <button id="google-login" style="padding:14px 24px;border-radius:10px;border:0;cursor:pointer;font-size:16px">
+      Entrar com Google
+    </button>
+    <p id="login-error" style="color:#ff7777"></p>
+  </div>
+</div>
+
+<div class="app" id="app" style="display:none">
   <header class="top">
-    <div class="brand"><div class="orb">⌁</div><div><b>J.A.R.V.I.S</b><small>AI STUDIO</small></div></div>
-    <span class="status"><i></i> ONLINE</span>
+    <div class="brand">
+      <div class="orb">⌁</div>
+      <div><b>J.A.R.V.I.S</b><small>AI STUDIO</small></div>
+    </div>
+    <div>
+      <span class="status"><i></i> ONLINE</span>
+      <button id="logout" type="button">Sair</button>
+    </div>
   </header>
+
   <main id="chat" class="chat">
     <section class="welcome" id="welcome">
       <div class="core"><span>AI</span></div>
@@ -27,12 +48,14 @@
       </div>
     </section>
   </main>
+
   <form id="composer" class="composer">
     <textarea id="message" rows="1" placeholder="Converse com o JARVIS..." maxlength="12000"></textarea>
     <button id="send" type="submit">ENVIAR ↑</button>
   </form>
   <footer>J.A.R.V.I.S AI Studio · Respostas geradas por IA podem conter erros.</footer>
 </div>
-<script src="/static/app.js"></script>
+
+<script type="module" src="/static/app.js"></script>
 </body>
 </html>

@@ -19,6 +19,7 @@ Obrigatórias:
 
 Opcionais:
 
+- `TAVILY_API_KEY`: habilita a pesquisa na internet. Crie uma conta gratuita em https://app.tavily.com, copie a chave (`tvly-...`) e cadastre-a como variável secreta no Render. Sem ela, o JARVIS responde normalmente e informa claramente quando uma pesquisa não pôde ser feita.
 - `GEMINI_MODEL`: padrão `gemini-3.5-flash-lite`.
 - `POLLINATIONS_API_KEY`: chave secreta do Pollinations (`sk_...`). Se configurada, o backend usa `https://gen.pollinations.ai/image/...` com autenticação. Cadastre-a somente como variável secreta no Render, nunca no GitHub ou no JavaScript.
 

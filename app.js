@@ -131,6 +131,49 @@ async function updateImageUsage() {
   }
 }
 
+// Apenas para o indicador visual. Quem decide se pesquisa é o servidor (app.py).
+const SEARCH_HINT_RE = /\b(pesquis|consulte fontes|verifique informa|not[ií]cias?|hoje|agora|atual|recentes?|pre[cç]os?|cota[cç][aã]o|novidades?|lan[cç]amentos?|oficiais?|sites?|fontes?)/i;
+
+function renderAnswer(element, answer, search) {
+  element.textContent = answer;
+  if (!search) return;
+
+  if (search.error) {
+    const warning = document.createElement("div");
+    warning.className = "search-warning";
+    warning.textContent = `Pesquisa não concluída: ${search.error}`;
+    element.appendChild(warning);
+  }
+
+  if (search.used) {
+    const status = document.createElement("div");
+    status.className = "search-status";
+    let label = search.news ? "✔ Pesquisa concluída · Conteúdo atualizado" : "✔ Pesquisa concluída";
+    if (search.from_cache) label += " (cache)";
+    status.textContent = label;
+    element.appendChild(status);
+  }
+
+  const sources = (search.sources || []).filter((s) => /^https?:\/\//i.test(s.url));
+  if (sources.length) {
+    const box = document.createElement("div");
+    box.className = "sources";
+    const title = document.createElement("div");
+    title.className = "sources-title";
+    title.textContent = "Fontes consultadas";
+    box.appendChild(title);
+    sources.forEach((source, index) => {
+      const link = document.createElement("a");
+      link.href = source.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = `[${index + 1}] ${source.title}`;
+      box.appendChild(link);
+    });
+    element.appendChild(box);
+  }
+}
+
 async function generateImage(prompt) {
   const response = await authenticatedFetch("/api/generate-image", {
     method: "POST",
@@ -175,7 +218,10 @@ composer?.addEventListener("submit", async (event) => {
       return;
     }
 
-    const loading = addMessage("JARVIS está pensando...", "assistant");
+    const loading = addMessage(
+      SEARCH_HINT_RE.test(message) ? "Pesquisando na internet..." : "Consultando conhecimento interno...",
+      "assistant"
+    );
     const response = await authenticatedFetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -185,12 +231,12 @@ composer?.addEventListener("submit", async (event) => {
     if (!response.ok) throw new Error(data.error || `Erro HTTP ${response.status}`);
 
     const answer = data.response || data.reply || "Não recebi uma resposta.";
-    loading.textContent = answer;
+    renderAnswer(loading, answer, data.search);
     history.push(
       { role: "user", text: message },
       { role: "model", text: answer }
     );
-    history = history.slice(-12);
+    history = history.slice(-8);
   } catch (error) {
     console.error("Erro no JARVIS:", error);
     addMessage(`Erro: ${error.message}`, "assistant");

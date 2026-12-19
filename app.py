@@ -460,21 +460,11 @@ def chat():
 # PÁGINA INICIAL
 # ==================================================
 
+from flask import render_template
+
 @app.route("/", methods=["GET"])
 def home():
-    return """
-    <html>
-        <head>
-            <meta charset="UTF-8">
-            <title>JARVIS IA</title>
-        </head>
-        <body>
-            <h1>JARVIS IA está online.</h1>
-            <p>Servidor funcionando.</p>
-        </body>
-    </html>
-    """
-
+    return render_template("index.html")
 
 # ==================================================
 # INICIALIZAÇÃO

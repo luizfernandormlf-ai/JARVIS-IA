@@ -3,131 +3,97 @@ import os
 import json
 import base64
 import requests
-import firebase_admin
-
-from datetime import datetime
-from zoneinfo import ZoneInfo
+from datetime import datetime, timezone, timedelta
 from urllib.parse import quote
-from flask import Flask, request, jsonify, send_from_directory
+
+from flask import Flask, request, jsonify
+import firebase_admin
 from firebase_admin import credentials, auth, firestore
 
-# =====================================================
+# ==================================================
 # CONFIGURAÇÕES
-# =====================================================
+# ==================================================
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+app = Flask(__name__)
 
-app = Flask(__name__, static_folder=None)
-app.config["MAX_CONTENT_LENGTH"] = 1 * 1024 * 1024
-
-MODEL = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
 PROJECT_ID = os.getenv("FIREBASE_PROJECT_ID", "").strip()
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+
 IMAGE_LIMIT = 10
-TIMEZONE = ZoneInfo("America/Sao_Paulo")
-
-SYSTEM_PROMPT = """
-Você é o J.A.R.V.I.S, um assistente de inteligência artificial avançado.
-Responda em português do Brasil com clareza e objetividade.
-Use títulos, listas e exemplos quando ajudarem.
-Quando o usuário pedir imagens, oriente-o a usar o botão GERAR IMAGEM.
-"""
-
-# =====================================================
-# FIREBASE ADMIN
-# =====================================================
+BRASIL_TZ = timezone(timedelta(hours=-3))
 
 db = None
 FIREBASE_READY = False
+FIREBASE_ERROR = None
 
-def initialize_firebase():
-    global db, FIREBASE_READY
+# ==================================================
+# CONEXÃO FIREBASE
+# ==================================================
 
-    if firebase_admin._apps:
-        db = firestore.client()
-        FIREBASE_READY = True
-        return
+try:
+    service_json = os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON", "").strip()
+    service_base64 = os.getenv("FIREBASE_SERVICE_ACCOUNT_BASE64", "").strip()
 
-    raw = (
-        os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON")
-        or os.getenv("firebase_service_account_json")
-        or ""
-    ).strip()
+    if service_base64:
+        service_json = base64.b64decode(service_base64).decode("utf-8")
 
-    encoded = os.getenv("FIREBASE_SERVICE_ACCOUNT_BASE64", "").strip()
+    if not service_json:
+        raise ValueError("Credencial Firebase não encontrada.")
 
-    print("FIREBASE PROJECT CONFIGURADO:", bool(PROJECT_ID))
-    print("FIREBASE JSON ENCONTRADO:", bool(raw))
-    print("FIREBASE BASE64 ENCONTRADO:", bool(encoded))
+    service_account = json.loads(service_json)
 
     if not PROJECT_ID:
-        raise RuntimeError("FIREBASE_PROJECT_ID não configurado.")
-
-    if not raw and encoded:
-        raw = base64.b64decode(encoded).decode("utf-8")
-
-    if not raw:
-        raise RuntimeError(
-            "Credencial Firebase não encontrada nas variáveis do Render."
-        )
-
-    service_account = json.loads(raw)
-
-    if service_account.get("type") != "service_account":
-        raise RuntimeError("JSON não parece ser uma credencial de serviço.")
+        PROJECT_ID = service_account.get("project_id", "")
 
     if service_account.get("project_id") != PROJECT_ID:
-        raise RuntimeError("O projeto da credencial não corresponde ao projeto configurado.")
+        raise ValueError("FIREBASE_PROJECT_ID não corresponde à credencial.")
 
-    cred = credentials.Certificate(service_account)
-
-    firebase_admin.initialize_app(
-        cred,
-        {"projectId": PROJECT_ID}
-    )
+    if not firebase_admin._apps:
+        cred = credentials.Certificate(service_account)
+        firebase_admin.initialize_app(
+            cred,
+            {"projectId": PROJECT_ID}
+        )
 
     db = firestore.client()
     FIREBASE_READY = True
-
     print("FIREBASE CONECTADO COM SUCESSO")
 
-
-try:
-    initialize_firebase()
-except Exception as error:
-    FIREBASE_READY = False
-    db = None
-    print("ERRO FIREBASE:", str(error))
+except Exception as e:
+    FIREBASE_ERROR = str(e)
+    print("ERRO FIREBASE:", FIREBASE_ERROR)
 
 
-# =====================================================
+# ==================================================
 # AUTENTICAÇÃO
-# =====================================================
+# ==================================================
 
 def get_authenticated_user():
-    if not FIREBASE_READY:
-        return None, "Firebase indisponível no servidor."
-
     header = request.headers.get("Authorization", "")
 
     if not header.startswith("Bearer "):
-        return None, "Faça login com Google para continuar."
+        return None
 
     token = header.split(" ", 1)[1].strip()
 
+    if not token or not FIREBASE_READY:
+        return None
+
     try:
         decoded = auth.verify_id_token(token)
-        return decoded, None
-    except Exception as error:
-        print("ERRO DE AUTENTICAÇÃO:", str(error))
-        return None, "Login inválido ou expirado."
+        return decoded.get("uid")
+    except Exception as e:
+        print("ERRO DE AUTENTICAÇÃO:", str(e))
+        return None
 
 
-# =====================================================
-# CONTROLE DE IMAGENS
-# =====================================================
+# ==================================================
+# CONTROLE DE USO DE IMAGENS
+# ==================================================
 
 def today_key():
-    return datetime.now(TIMEZONE).strftime("%Y-%m-%d")
+    return datetime.now(BRASIL_TZ).strftime("%Y-%m-%d")
 
 
 def usage_reference(uid):
@@ -136,366 +102,387 @@ def usage_reference(uid):
     )
 
 
-def reserve_image(uid):
+def get_image_usage(uid):
     reference = usage_reference(uid)
-    transaction = db.transaction()
+    snapshot = reference.get()
 
-    @firestore.transactional
-    def reserve(transaction):
-        snapshot = reference.get(transaction=transaction)
+    if not snapshot.exists:
+        return 0
 
-        count = (
-            snapshot.to_dict().get("count", 0)
-            if snapshot.exists else 0
-        )
+    data = snapshot.to_dict() or {}
+    return int(data.get("count", 0))
+
+
+def reserve_image(uid):
+    """
+    Reserva uma imagem antes de iniciar a geração.
+    Usa leitura e gravação simples para evitar o erro
+    de transação que estava ocorrendo.
+    """
+
+    reference = usage_reference(uid)
+
+    try:
+        snapshot = reference.get()
+        data = snapshot.to_dict() if snapshot.exists else {}
+        count = int(data.get("count", 0))
 
         if count >= IMAGE_LIMIT:
             return False, count
 
-        count += 1
+        new_count = count + 1
 
-        transaction.set(reference, {
+        reference.set({
             "uid": uid,
             "date": today_key(),
-            "count": count
+            "count": new_count,
+            "updated_at": firestore.SERVER_TIMESTAMP
         }, merge=True)
 
-        return True, count
+        return True, new_count
 
-    return reserve(transaction)
+    except Exception as e:
+        print("ERRO AO RESERVAR IMAGEM:", str(e))
+        raise
 
 
 def rollback_image(uid):
+    """
+    Devolve uma tentativa ao usuário caso a geração falhe.
+    """
+
     reference = usage_reference(uid)
-    transaction = db.transaction()
 
-    @firestore.transactional
-    def rollback(transaction):
-        snapshot = reference.get(transaction=transaction)
+    try:
+        snapshot = reference.get()
 
-        count = (
-            snapshot.to_dict().get("count", 0)
-            if snapshot.exists else 0
-        )
+        if not snapshot.exists:
+            return
 
-        transaction.set(reference, {
+        data = snapshot.to_dict() or {}
+        count = int(data.get("count", 0))
+
+        reference.set({
             "uid": uid,
             "date": today_key(),
-            "count": max(0, count - 1)
+            "count": max(0, count - 1),
+            "updated_at": firestore.SERVER_TIMESTAMP
         }, merge=True)
 
-    rollback(transaction)
+    except Exception as e:
+        print("ERRO AO DEVOLVER LIMITE:", str(e))
 
 
-# =====================================================
-# PÁGINAS
-# =====================================================
+# ==================================================
+# STATUS DO SISTEMA
+# ==================================================
 
-@app.get("/")
-def home():
-    return send_from_directory(BASE_DIR, "index.html")
-
-
-@app.get("/static/<path:filename>")
-def static_files(filename):
-    allowed = {
-        "style.css",
-        "app.js",
-        "manifest.json"
-    }
-
-    if filename not in allowed:
-        return jsonify({"error": "Arquivo não encontrado."}), 404
-
-    return send_from_directory(BASE_DIR, filename)
-
-
-@app.get("/api/status")
+@app.route("/api/status", methods=["GET"])
 def status():
     return jsonify({
-        "server": "online",
+        "online": True,
         "firebase": FIREBASE_READY,
-        "chat": bool(os.getenv("GEMINI_API_KEY")),
-        "image_generation": True
+        "chat": bool(GEMINI_API_KEY),
+        "image_generation": True,
+        "image_limit": IMAGE_LIMIT,
+        "firebase_error": FIREBASE_ERROR
     })
 
 
-# =====================================================
-# AUTENTICAÇÃO API
-# =====================================================
+# ==================================================
+# VERIFICAR AUTENTICAÇÃO
+# ==================================================
 
-@app.get("/api/auth-check")
+@app.route("/api/auth-check", methods=["GET"])
 def auth_check():
-    user, error = get_authenticated_user()
+    uid = get_authenticated_user()
 
-    if error:
-        return jsonify({"error": error}), 401
+    if not uid:
+        return jsonify({"authenticated": False}), 401
 
     return jsonify({
         "authenticated": True,
-        "uid": user["uid"],
-        "email": user.get("email", ""),
-        "name": user.get("name", "")
+        "uid": uid
     })
 
 
-# =====================================================
+# ==================================================
 # CONSULTAR LIMITE DE IMAGENS
-# =====================================================
+# ==================================================
 
-@app.get("/api/image-usage")
+@app.route("/api/image-usage", methods=["GET"])
 def image_usage():
-    user, error = get_authenticated_user()
+    uid = get_authenticated_user()
 
-    if error:
-        return jsonify({"error": error}), 401
+    if not uid:
+        return jsonify({
+            "error": "Usuário não autenticado."
+        }), 401
+
+    if not FIREBASE_READY:
+        return jsonify({
+            "error": "Firebase não está conectado."
+        }), 503
 
     try:
-        snapshot = usage_reference(user["uid"]).get()
-
-        used = (
-            snapshot.to_dict().get("count", 0)
-            if snapshot.exists else 0
-        )
+        used = get_image_usage(uid)
 
         return jsonify({
             "used": used,
             "limit": IMAGE_LIMIT,
-            "remaining": max(0, IMAGE_LIMIT - used),
-            "date": today_key()
+            "remaining": max(0, IMAGE_LIMIT - used)
         })
 
-    except Exception as error:
-        print("ERRO IMAGE USAGE:", str(error))
-        return jsonify({
-            "error": "Não foi possível consultar o limite."
-        }), 500
-
-
-# =====================================================
-# GERAR IMAGENS
-# =====================================================
-
-@app.post("/api/generate-image")
-def generate_image():
-    user, error = get_authenticated_user()
-
-    if error:
-        return jsonify({"error": error}), 401
-
-    body = request.get_json(silent=True) or {}
-    prompt = body.get("prompt", "")
-
-    if not isinstance(prompt, str) or not prompt.strip():
-        return jsonify({
-            "error": "Descreva a imagem que deseja criar."
-        }), 400
-
-    prompt = prompt.strip()[:1000]
-
-    try:
-        reserved, count = reserve_image(user["uid"])
-
-        if not reserved:
-            return jsonify({
-                "error": "Você atingiu o limite de 10 imagens hoje.",
-                "remaining": 0
-            }), 429
-
-    except Exception as error:
-        print("ERRO AO RESERVAR IMAGEM:", str(error))
+    except Exception as e:
+        print("ERRO AO CONSULTAR LIMITE:", str(e))
         return jsonify({
             "error": "Não foi possível verificar seu limite."
         }), 500
 
+
+# ==================================================
+# GERAR IMAGEM
+# ==================================================
+
+@app.route("/api/generate-image", methods=["POST"])
+def generate_image():
+    uid = get_authenticated_user()
+
+    if not uid:
+        return jsonify({
+            "error": "Faça login para gerar imagens."
+        }), 401
+
+    if not FIREBASE_READY:
+        return jsonify({
+            "error": "Firebase não está conectado."
+        }), 503
+
+    data = request.get_json(silent=True) or {}
+    prompt = str(data.get("prompt", "")).strip()
+
+    if not prompt:
+        return jsonify({
+            "error": "Digite uma descrição para a imagem."
+        }), 400
+
+    if len(prompt) > 1000:
+        return jsonify({
+            "error": "A descrição deve ter no máximo 1000 caracteres."
+        }), 400
+
+    reserved = False
+
     try:
+        allowed, used = reserve_image(uid)
+
+        if not allowed:
+            return jsonify({
+                "error": "Você atingiu o limite diário de imagens.",
+                "used": used,
+                "limit": IMAGE_LIMIT,
+                "remaining": 0
+            }), 429
+
+        reserved = True
+
+        encoded_prompt = quote(prompt, safe="")
         image_url = (
             "https://image.pollinations.ai/prompt/"
-            + quote(prompt)
+            + encoded_prompt
+            + "?width=768&height=768&nologo=true"
         )
 
         response = requests.get(
             image_url,
-            params={
-                "width": 768,
-                "height": 768,
-                "nologo": "true"
-            },
-            timeout=120
+            timeout=120,
+            headers={"User-Agent": "JARVIS-IA/1.0"}
         )
 
-        content_type = response.headers.get("Content-Type", "")
+        response.raise_for_status()
 
-        if response.status_code != 200:
-            raise RuntimeError(
-                f"Provedor retornou HTTP {response.status_code}"
-            )
+        content_type = response.headers.get(
+            "Content-Type", ""
+        ).lower()
 
         if not content_type.startswith("image/"):
-            raise RuntimeError("O provedor não retornou uma imagem.")
+            raise ValueError("O serviço não retornou uma imagem válida.")
 
-        if len(response.content) > 8 * 1024 * 1024:
-            raise RuntimeError("Imagem excedeu o tamanho permitido.")
-
-        encoded = base64.b64encode(
+        image_base64 = base64.b64encode(
             response.content
-        ).decode("ascii")
+        ).decode("utf-8")
 
         return jsonify({
             "success": True,
-            "image": encoded,
+            "image": image_base64,
             "mime_type": content_type,
-            "prompt": prompt,
-            "used": count,
+            "used": used,
             "limit": IMAGE_LIMIT,
-            "remaining": max(0, IMAGE_LIMIT - count)
+            "remaining": max(0, IMAGE_LIMIT - used)
         })
 
-    except Exception as error:
-        print("ERRO GERAÇÃO IMAGEM:", str(error))
+    except Exception as e:
+        print("ERRO AO GERAR IMAGEM:", str(e))
 
-        try:
-            rollback_image(user["uid"])
-        except Exception as rollback_error:
-            print("ERRO AO DEVOLVER USO:", str(rollback_error))
+        if reserved:
+            rollback_image(uid)
 
         return jsonify({
             "error": "Não foi possível gerar a imagem. Tente novamente."
         }), 502
 
 
-# =====================================================
-# CHAT GEMINI
-# =====================================================
+# ==================================================
+# CHAT COM GEMINI
+# ==================================================
 
-@app.post("/api/chat")
+@app.route("/api/chat", methods=["POST"])
 def chat():
-    user, error = get_authenticated_user()
+    uid = get_authenticated_user()
 
-    if error:
-        return jsonify({"error": error}), 401
-
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-
-    if not api_key:
+    if not uid:
         return jsonify({
-            "error": "Chave Gemini não configurada."
+            "error": "Faça login para conversar com o JARVIS."
+        }), 401
+
+    if not GEMINI_API_KEY:
+        return jsonify({
+            "error": "A chave da IA não está configurada."
         }), 503
 
-    body = request.get_json(silent=True) or {}
-    messages = body.get("messages", [])
+    data = request.get_json(silent=True) or {}
+    message = str(data.get("message", "")).strip()
 
-    if not isinstance(messages, list) or not messages:
+    if not message:
         return jsonify({
-            "error": "Envie uma mensagem para começar."
+            "error": "Digite uma mensagem."
         }), 400
+
+    history = data.get("history", [])
+
+    if not isinstance(history, list):
+        history = []
 
     contents = []
 
-    for item in messages[-12:]:
+    for item in history[-12:]:
         if not isinstance(item, dict):
             continue
 
         role = item.get("role")
-        content = item.get("content")
+        text = item.get("text", "")
 
-        if role not in ("user", "assistant"):
+        if role not in ("user", "model"):
             continue
 
-        if not isinstance(content, str):
+        if not isinstance(text, str) or not text.strip():
             continue
 
-        content = content.strip()[:12000]
+        contents.append({
+            "role": role,
+            "parts": [{"text": text[:5000]}]
+        })
 
-        if content:
-            contents.append({
-                "role": "model" if role == "assistant" else "user",
-                "parts": [{"text": content}]
-            })
+    contents.append({
+        "role": "user",
+        "parts": [{"text": message[:5000]}]
+    })
 
-    if not contents or contents[-1]["role"] != "user":
-        return jsonify({
-            "error": "A última mensagem precisa ser do usuário."
-        }), 400
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        + GEMINI_MODEL
+        + ":generateContent?key="
+        + GEMINI_API_KEY
+    )
 
     payload = {
-        "systemInstruction": {
-            "parts": [{"text": SYSTEM_PROMPT}]
+        "system_instruction": {
+            "parts": [{
+                "text": (
+                    "Você é JARVIS, um assistente de inteligência artificial "
+                    "em português brasileiro. Seja inteligente, educado, "
+                    "objetivo e útil. Responda de maneira clara e natural. "
+                    "Não invente informações."
+                )
+            }]
         },
         "contents": contents,
         "generationConfig": {
-            "temperature": 0.45,
+            "temperature": 0.7,
             "maxOutputTokens": 2048
         }
     }
 
-    url = (
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{MODEL}:generateContent"
-    )
-
     try:
         response = requests.post(
             url,
-            headers={
-                "Content-Type": "application/json",
-                "x-goog-api-key": api_key
-            },
             json=payload,
-            timeout=75
+            timeout=90
         )
 
-        if response.status_code != 200:
-            try:
-                detail = response.json().get(
-                    "error", {}
-                ).get("message", response.text[:400])
-            except Exception:
-                detail = response.text[:400]
+        if not response.ok:
+            print(
+                "ERRO GEMINI:",
+                response.status_code,
+                response.text[:1500]
+            )
 
             return jsonify({
-                "error": f"Gemini HTTP {response.status_code}: {detail}"
+                "error": "A IA não conseguiu responder agora."
             }), 502
 
-        data = response.json()
+        result = response.json()
 
-        parts = data.get(
-            "candidates", [{}]
-        )[0].get(
-            "content", {}
-        ).get("parts", [])
-
-        answer = "".join(
-            part.get("text", "")
-            for part in parts
-            if isinstance(part, dict)
+        answer = (
+            result.get("candidates", [{}])[0]
+            .get("content", {})
+            .get("parts", [{}])[0]
+            .get("text", "")
         )
 
         if not answer:
-            return jsonify({
-                "error": "O Gemini não retornou texto."
-            }), 502
+            raise ValueError("Resposta vazia do Gemini.")
 
-        return jsonify({"reply": answer})
-
-    except requests.Timeout:
         return jsonify({
-            "error": "O Gemini demorou demais para responder."
-        }), 504
+            "success": True,
+            "response": answer
+        })
 
-    except requests.RequestException:
+    except Exception as e:
+        print("ERRO CHAT:", str(e))
+
         return jsonify({
-            "error": "Falha de conexão com o Gemini."
-        }), 502
+            "error": "Erro ao conversar com o JARVIS."
+        }), 500
 
 
-# =====================================================
+# ==================================================
+# PÁGINA INICIAL
+# ==================================================
+
+@app.route("/", methods=["GET"])
+def home():
+    return """
+    <html>
+        <head>
+            <meta charset="UTF-8">
+            <title>JARVIS IA</title>
+        </head>
+        <body>
+            <h1>JARVIS IA está online.</h1>
+            <p>Servidor funcionando.</p>
+        </body>
+    </html>
+    """
+
+
+# ==================================================
 # INICIALIZAÇÃO
-# =====================================================
+# ==================================================
 
 if __name__ == "__main__":
     app.run(
         host="0.0.0.0",
-        port=int(os.getenv("PORT", "5000")),
+        port=int(os.getenv("PORT", 5000)),
         debug=False
     )

@@ -460,11 +460,14 @@ def chat():
 # PÁGINA INICIAL
 # ==================================================
 
-from flask import render_template
+from flask import send_from_directory
 
 @app.route("/", methods=["GET"])
 def home():
-    return render_template("index.html")
+    return send_from_directory(
+        app.root_path,
+        "index.html"
+    )
 
 # ==================================================
 # INICIALIZAÇÃO

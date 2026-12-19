@@ -3,22 +3,25 @@ import os
 import json
 import base64
 import requests
+
 from datetime import datetime, timezone, timedelta
 from urllib.parse import quote
 
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify, send_from_directory
 import firebase_admin
 from firebase_admin import credentials, auth, firestore
 
-# ==================================================
+# ==========================================
 # CONFIGURAÇÕES
-# ==================================================
+# ==========================================
 
 app = Flask(__name__)
 
 PROJECT_ID = os.getenv("FIREBASE_PROJECT_ID", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+GEMINI_MODEL = os.getenv(
+    "GEMINI_MODEL", "gemini-2.5-flash"
+).strip()
 
 IMAGE_LIMIT = 10
 BRASIL_TZ = timezone(timedelta(hours=-3))
@@ -27,16 +30,23 @@ db = None
 FIREBASE_READY = False
 FIREBASE_ERROR = None
 
-# ==================================================
-# CONEXÃO FIREBASE
-# ==================================================
+# ==========================================
+# FIREBASE
+# ==========================================
 
 try:
-    service_json = os.getenv("FIREBASE_SERVICE_ACCOUNT_JSON", "").strip()
-    service_base64 = os.getenv("FIREBASE_SERVICE_ACCOUNT_BASE64", "").strip()
+    service_json = os.getenv(
+        "FIREBASE_SERVICE_ACCOUNT_JSON", ""
+    ).strip()
+
+    service_base64 = os.getenv(
+        "FIREBASE_SERVICE_ACCOUNT_BASE64", ""
+    ).strip()
 
     if service_base64:
-        service_json = base64.b64decode(service_base64).decode("utf-8")
+        service_json = base64.b64decode(
+            service_base64
+        ).decode("utf-8")
 
     if not service_json:
         raise ValueError("Credencial Firebase não encontrada.")
@@ -47,7 +57,7 @@ try:
         PROJECT_ID = service_account.get("project_id", "")
 
     if service_account.get("project_id") != PROJECT_ID:
-        raise ValueError("FIREBASE_PROJECT_ID não corresponde à credencial.")
+        raise ValueError("Projeto Firebase não corresponde à credencial.")
 
     if not firebase_admin._apps:
         cred = credentials.Certificate(service_account)
@@ -58,16 +68,61 @@ try:
 
     db = firestore.client()
     FIREBASE_READY = True
-    print("FIREBASE CONECTADO COM SUCESSO")
+    print("FIREBASE CONECTADO")
 
 except Exception as e:
     FIREBASE_ERROR = str(e)
     print("ERRO FIREBASE:", FIREBASE_ERROR)
 
 
-# ==================================================
+# ==========================================
+# ARQUIVOS DO SITE
+# ==========================================
+
+@app.route("/")
+def home():
+    return send_from_directory(
+        app.root_path,
+        "index.html"
+    )
+
+
+@app.route("/static/<path:filename>")
+def static_files(filename):
+    allowed = {
+        "app.js",
+        "style.css",
+        "manifest.json"
+    }
+
+    if filename not in allowed:
+        return "Arquivo não encontrado", 404
+
+    return send_from_directory(
+        app.root_path,
+        filename
+    )
+
+
+# Compatibilidade com referências sem /static/
+@app.route("/app.js")
+def app_js():
+    return send_from_directory(app.root_path, "app.js")
+
+
+@app.route("/style.css")
+def style_css():
+    return send_from_directory(app.root_path, "style.css")
+
+
+@app.route("/manifest.json")
+def manifest():
+    return send_from_directory(app.root_path, "manifest.json")
+
+
+# ==========================================
 # AUTENTICAÇÃO
-# ==================================================
+# ==========================================
 
 def get_authenticated_user():
     header = request.headers.get("Authorization", "")
@@ -83,14 +138,15 @@ def get_authenticated_user():
     try:
         decoded = auth.verify_id_token(token)
         return decoded.get("uid")
+
     except Exception as e:
-        print("ERRO DE AUTENTICAÇÃO:", str(e))
+        print("ERRO AUTENTICAÇÃO:", str(e))
         return None
 
 
-# ==================================================
-# CONTROLE DE USO DE IMAGENS
-# ==================================================
+# ==========================================
+# LIMITE DE IMAGENS
+# ==========================================
 
 def today_key():
     return datetime.now(BRASIL_TZ).strftime("%Y-%m-%d")
@@ -103,57 +159,42 @@ def usage_reference(uid):
 
 
 def get_image_usage(uid):
-    reference = usage_reference(uid)
-    snapshot = reference.get()
+    snapshot = usage_reference(uid).get()
 
     if not snapshot.exists:
         return 0
 
-    data = snapshot.to_dict() or {}
-    return int(data.get("count", 0))
+    return int(
+        (snapshot.to_dict() or {}).get("count", 0)
+    )
 
 
 def reserve_image(uid):
-    """
-    Reserva uma imagem antes de iniciar a geração.
-    Usa leitura e gravação simples para evitar o erro
-    de transação que estava ocorrendo.
-    """
-
     reference = usage_reference(uid)
 
-    try:
-        snapshot = reference.get()
-        data = snapshot.to_dict() if snapshot.exists else {}
-        count = int(data.get("count", 0))
+    snapshot = reference.get()
+    data = snapshot.to_dict() if snapshot.exists else {}
 
-        if count >= IMAGE_LIMIT:
-            return False, count
+    count = int(data.get("count", 0))
 
-        new_count = count + 1
+    if count >= IMAGE_LIMIT:
+        return False, count
 
-        reference.set({
-            "uid": uid,
-            "date": today_key(),
-            "count": new_count,
-            "updated_at": firestore.SERVER_TIMESTAMP
-        }, merge=True)
+    new_count = count + 1
 
-        return True, new_count
+    reference.set({
+        "uid": uid,
+        "date": today_key(),
+        "count": new_count,
+        "updated_at": firestore.SERVER_TIMESTAMP
+    }, merge=True)
 
-    except Exception as e:
-        print("ERRO AO RESERVAR IMAGEM:", str(e))
-        raise
+    return True, new_count
 
 
 def rollback_image(uid):
-    """
-    Devolve uma tentativa ao usuário caso a geração falhe.
-    """
-
-    reference = usage_reference(uid)
-
     try:
+        reference = usage_reference(uid)
         snapshot = reference.get()
 
         if not snapshot.exists:
@@ -170,14 +211,14 @@ def rollback_image(uid):
         }, merge=True)
 
     except Exception as e:
-        print("ERRO AO DEVOLVER LIMITE:", str(e))
+        print("ERRO DEVOLVER LIMITE:", str(e))
 
 
-# ==================================================
-# STATUS DO SISTEMA
-# ==================================================
+# ==========================================
+# STATUS
+# ==========================================
 
-@app.route("/api/status", methods=["GET"])
+@app.route("/api/status")
 def status():
     return jsonify({
         "online": True,
@@ -189,16 +230,18 @@ def status():
     })
 
 
-# ==================================================
-# VERIFICAR AUTENTICAÇÃO
-# ==================================================
+# ==========================================
+# VERIFICAR LOGIN
+# ==========================================
 
-@app.route("/api/auth-check", methods=["GET"])
+@app.route("/api/auth-check")
 def auth_check():
     uid = get_authenticated_user()
 
     if not uid:
-        return jsonify({"authenticated": False}), 401
+        return jsonify({
+            "authenticated": False
+        }), 401
 
     return jsonify({
         "authenticated": True,
@@ -206,11 +249,11 @@ def auth_check():
     })
 
 
-# ==================================================
-# CONSULTAR LIMITE DE IMAGENS
-# ==================================================
+# ==========================================
+# USO DE IMAGENS
+# ==========================================
 
-@app.route("/api/image-usage", methods=["GET"])
+@app.route("/api/image-usage")
 def image_usage():
     uid = get_authenticated_user()
 
@@ -221,7 +264,7 @@ def image_usage():
 
     if not FIREBASE_READY:
         return jsonify({
-            "error": "Firebase não está conectado."
+            "error": "Firebase indisponível."
         }), 503
 
     try:
@@ -234,15 +277,16 @@ def image_usage():
         })
 
     except Exception as e:
-        print("ERRO AO CONSULTAR LIMITE:", str(e))
+        print("ERRO IMAGE USAGE:", str(e))
+
         return jsonify({
             "error": "Não foi possível verificar seu limite."
         }), 500
 
 
-# ==================================================
+# ==========================================
 # GERAR IMAGEM
-# ==================================================
+# ==========================================
 
 @app.route("/api/generate-image", methods=["POST"])
 def generate_image():
@@ -255,7 +299,7 @@ def generate_image():
 
     if not FIREBASE_READY:
         return jsonify({
-            "error": "Firebase não está conectado."
+            "error": "Firebase indisponível."
         }), 503
 
     data = request.get_json(silent=True) or {}
@@ -263,12 +307,12 @@ def generate_image():
 
     if not prompt:
         return jsonify({
-            "error": "Digite uma descrição para a imagem."
+            "error": "Digite uma descrição."
         }), 400
 
     if len(prompt) > 1000:
         return jsonify({
-            "error": "A descrição deve ter no máximo 1000 caracteres."
+            "error": "Descrição muito longa."
         }), 400
 
     reserved = False
@@ -278,7 +322,7 @@ def generate_image():
 
         if not allowed:
             return jsonify({
-                "error": "Você atingiu o limite diário de imagens.",
+                "error": "Limite diário de imagens atingido.",
                 "used": used,
                 "limit": IMAGE_LIMIT,
                 "remaining": 0
@@ -286,10 +330,9 @@ def generate_image():
 
         reserved = True
 
-        encoded_prompt = quote(prompt, safe="")
         image_url = (
             "https://image.pollinations.ai/prompt/"
-            + encoded_prompt
+            + quote(prompt, safe="")
             + "?width=768&height=768&nologo=true"
         )
 
@@ -301,40 +344,40 @@ def generate_image():
 
         response.raise_for_status()
 
-        content_type = response.headers.get(
+        mime_type = response.headers.get(
             "Content-Type", ""
         ).lower()
 
-        if not content_type.startswith("image/"):
-            raise ValueError("O serviço não retornou uma imagem válida.")
+        if not mime_type.startswith("image/"):
+            raise ValueError("Resposta não contém uma imagem.")
 
-        image_base64 = base64.b64encode(
+        encoded = base64.b64encode(
             response.content
         ).decode("utf-8")
 
         return jsonify({
             "success": True,
-            "image": image_base64,
-            "mime_type": content_type,
+            "image": encoded,
+            "mime_type": mime_type,
             "used": used,
             "limit": IMAGE_LIMIT,
             "remaining": max(0, IMAGE_LIMIT - used)
         })
 
     except Exception as e:
-        print("ERRO AO GERAR IMAGEM:", str(e))
+        print("ERRO GERAR IMAGEM:", str(e))
 
         if reserved:
             rollback_image(uid)
 
         return jsonify({
-            "error": "Não foi possível gerar a imagem. Tente novamente."
+            "error": "Não foi possível gerar a imagem."
         }), 502
 
 
-# ==================================================
-# CHAT COM GEMINI
-# ==================================================
+# ==========================================
+# CHAT GEMINI
+# ==========================================
 
 @app.route("/api/chat", methods=["POST"])
 def chat():
@@ -342,15 +385,16 @@ def chat():
 
     if not uid:
         return jsonify({
-            "error": "Faça login para conversar com o JARVIS."
+            "error": "Faça login para conversar."
         }), 401
 
     if not GEMINI_API_KEY:
         return jsonify({
-            "error": "A chave da IA não está configurada."
+            "error": "Chave Gemini não configurada."
         }), 503
 
     data = request.get_json(silent=True) or {}
+
     message = str(data.get("message", "")).strip()
 
     if not message:
@@ -359,7 +403,6 @@ def chat():
         }), 400
 
     history = data.get("history", [])
-
     if not isinstance(history, list):
         history = []
 
@@ -370,22 +413,27 @@ def chat():
             continue
 
         role = item.get("role")
-        text = item.get("text", "")
+        text_value = item.get("text", "")
 
         if role not in ("user", "model"):
             continue
 
-        if not isinstance(text, str) or not text.strip():
+        if not isinstance(text_value, str):
             continue
 
-        contents.append({
-            "role": role,
-            "parts": [{"text": text[:5000]}]
-        })
+        if text_value.strip():
+            contents.append({
+                "role": role,
+                "parts": [{
+                    "text": text_value[:5000]
+                }]
+            })
 
     contents.append({
         "role": "user",
-        "parts": [{"text": message[:5000]}]
+        "parts": [{
+            "text": message[:5000]
+        }]
     })
 
     url = (
@@ -399,10 +447,10 @@ def chat():
         "system_instruction": {
             "parts": [{
                 "text": (
-                    "Você é JARVIS, um assistente de inteligência artificial "
-                    "em português brasileiro. Seja inteligente, educado, "
-                    "objetivo e útil. Responda de maneira clara e natural. "
-                    "Não invente informações."
+                    "Você é JARVIS, um assistente de inteligência "
+                    "artificial em português brasileiro. Seja "
+                    "inteligente, educado, objetivo e útil. "
+                    "Responda claramente e não invente informações."
                 )
             }]
         },
@@ -428,7 +476,7 @@ def chat():
             )
 
             return jsonify({
-                "error": "A IA não conseguiu responder agora."
+                "error": "A IA não conseguiu responder."
             }), 502
 
         result = response.json()
@@ -456,22 +504,9 @@ def chat():
         }), 500
 
 
-# ==================================================
-# PÁGINA INICIAL
-# ==================================================
-
-from flask import send_from_directory
-
-@app.route("/", methods=["GET"])
-def home():
-    return send_from_directory(
-        app.root_path,
-        "index.html"
-    )
-
-# ==================================================
-# INICIALIZAÇÃO
-# ==================================================
+# ==========================================
+# EXECUÇÃO
+# ==========================================
 
 if __name__ == "__main__":
     app.run(

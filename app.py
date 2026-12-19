@@ -15,7 +15,7 @@ from firebase_admin import credentials, auth, firestore
 # CONFIGURAÇÕES
 # ==========================================
 
-app = Flask(__name__)
+app = Flask(__name__, static_folder=None)
 
 PROJECT_ID = os.getenv("FIREBASE_PROJECT_ID", "").strip()
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()

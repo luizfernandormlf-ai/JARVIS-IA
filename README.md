@@ -1,18 +1,38 @@
-# J.A.R.V.I.S AI Studio — versão Web
+# J.A.R.V.I.S AI Studio — versão corrigida
 
-Versão responsiva para celular e computador. A chave Gemini fica no servidor e nunca é enviada ao navegador.
+Projeto web Flask com login Google via Firebase Authentication, chat Gemini e geração de imagens via Pollinations.
 
-## Publicar gratuitamente no Render
-1. Crie uma conta em https://github.com e um repositório novo.
-2. Extraia este ZIP e envie os arquivos para o repositório.
-3. Entre em https://render.com e conecte sua conta GitHub.
-4. Escolha **New + → Blueprint** e selecione o repositório.
-5. O Render lerá `render.yaml`. Na configuração do serviço, informe `GEMINI_API_KEY` como variável secreta usando sua chave do Google AI Studio.
-6. Aguarde a publicação. O Render fornecerá um endereço `https://...onrender.com` para compartilhar.
+## Arquivos
 
-## Importante
-- Não coloque sua chave em `app.py`, no HTML ou no GitHub.
-- Configure a chave em Environment Variables no painel do Render.
-- O plano gratuito pode entrar em repouso após inatividade e demorar para abrir na primeira visita.
-- O uso da API Gemini pode ter limites e custos conforme a conta/projeto. Verifique o painel do Google AI Studio.
-- Esta versão web é uma interface nova e leve; ainda não transfere automaticamente o histórico local nem todos os recursos avançados do aplicativo Tkinter.
+- `app.py`: backend Flask, validação do token Firebase, chat Gemini e geração de imagens.
+- `app.js`: interface, login Google, chat e exibição de imagens.
+- `index.html`, `style.css`, `manifest.json`: interface web.
+- `render.yaml`: configuração de deploy no Render.
+
+## Variáveis no Render
+
+Obrigatórias:
+
+- `GEMINI_API_KEY`: chave do Google AI Studio.
+- `FIREBASE_PROJECT_ID`: `jarvis-ia-914a0`.
+- `FIREBASE_SERVICE_ACCOUNT_BASE64` **ou** `FIREBASE_SERVICE_ACCOUNT_JSON`: credencial de serviço do mesmo projeto Firebase.
+
+Opcionais:
+
+- `GEMINI_MODEL`: padrão `gemini-3.5-flash-lite`.
+- `POLLINATIONS_API_KEY`: chave secreta do Pollinations (`sk_...`). Se configurada, o backend usa `https://gen.pollinations.ai/image/...` com autenticação. Cadastre-a somente como variável secreta no Render, nunca no GitHub ou no JavaScript.
+
+Sem `POLLINATIONS_API_KEY`, o projeto tenta o endpoint clássico gratuito do Pollinations. Esse modo pode estar sujeito a limite por IP do provedor e não garante dez imagens por usuário por dia; o limite interno do JARVIS continua sendo dez imagens por usuário/dia.
+
+## Deploy
+
+1. Substitua os arquivos do repositório pelos arquivos desta pasta.
+2. Preserve as variáveis secretas já cadastradas no Render.
+3. Confirme que o serviço usa `gunicorn app:app --workers 1 --threads 4 --timeout 90`.
+4. Faça o deploy e teste login, chat e imagem.
+
+O contador de imagens usa leitura/gravação simples no Firestore protegida por lock no processo. Isso evita o caminho `firestore.transactional` que causou o erro de transaction ID/rollback. Por isso, mantenha `--workers 1`; não aumente o número de workers sem trocar o mecanismo de concorrência por um contador distribuído.
+
+## Observação de testes
+
+A sintaxe Python/JavaScript e as rotas locais são verificadas antes da entrega. A geração real depende das credenciais e da disponibilidade do Firebase, Gemini e Pollinations no ambiente do Render; isso não pode ser comprovado apenas pelo ZIP.

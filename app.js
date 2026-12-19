@@ -137,9 +137,12 @@ async function generateImage(prompt) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ prompt })
   });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || `Erro HTTP ${response.status}`);
-  if (!data.image) throw new Error("O servidor não retornou a imagem.");
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const detail = data.detail ? `\nDetalhe: ${data.detail}` : "";
+    throw new Error(`${data.error || `Erro HTTP ${response.status}`}${detail}`);
+  }
+  if (!data.image) throw new Error(data.detail || "O servidor não retornou a imagem.");
   addImage(data.image, data.mime_type || "image/png");
   await updateImageUsage();
 }

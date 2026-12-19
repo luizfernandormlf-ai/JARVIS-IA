@@ -138,7 +138,7 @@ async function generateImage(prompt) {
     body: JSON.stringify({ prompt })
   });
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error || `Erro HTTP ${response.status}`);
+  if (!response.ok) {   throw new Error(     `${data.error || "Erro HTTP " + response.status} | Detalhe: ${data.detail || "Sem detalhes"}`   ); }
   if (!data.image) throw new Error("O servidor não retornou a imagem.");
   addImage(data.image, data.mime_type || "image/png");
   await updateImageUsage();
@@ -179,7 +179,7 @@ composer?.addEventListener("submit", async (event) => {
       body: JSON.stringify({ message, history })
     });
     const data = await response.json();
-    if (!response.ok) throw new Error(data.error || `Erro HTTP ${response.status}`);
+    if (!response.ok) {   throw new Error(     `${data.error || "Erro HTTP " + response.status} | Detalhe: ${data.detail || "Sem detalhes"}`   ); }
 
     const answer = data.response || data.reply || "Não recebi uma resposta.";
     loading.textContent = answer;

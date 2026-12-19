@@ -33,7 +33,8 @@ try:
         service_account_json = os.getenv(
             "FIREBASE_SERVICE_ACCOUNT_JSON", ""
         ).strip()
-
+print("TESTE FIREBASE:", bool(service_account_json))
+print("PROJECT ID:", os.getenv("FIREBASE_PROJECT_ID"))
         if not service_account_json:
             raise RuntimeError("Credencial Firebase não configurada.")
 

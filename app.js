@@ -9,7 +9,6 @@ import {
   signOut
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
 
-// CONFIGURAÇÃO PÚBLICA DO FIREBASE
 const firebaseConfig = {
   apiKey: "AIzaSyANo6y9hAVyRPAouKvx1wuJzxDHWr5t3jE",
   authDomain: "jarvis-ia-914a0.firebaseapp.com",
@@ -20,16 +19,12 @@ const firebaseConfig = {
   measurementId: "G-VJ4LY35FN0"
 };
 
-// INICIALIZAÇÃO
 const firebaseApp = initializeApp(firebaseConfig);
 const auth = getAuth(firebaseApp);
 const provider = new GoogleAuthProvider();
 
-provider.setCustomParameters({
-  prompt: "select_account"
-});
+provider.setCustomParameters({ prompt: "select_account" });
 
-// ELEMENTOS DA INTERFACE
 const loginScreen = document.getElementById("login-screen");
 const appScreen = document.getElementById("app");
 const loginButton = document.getElementById("google-login");
@@ -44,7 +39,6 @@ const chat = document.getElementById("chat");
 let history = [];
 let currentUser = null;
 
-// CONTROLE DAS TELAS
 function showLogin() {
   if (loginScreen) loginScreen.style.display = "flex";
   if (appScreen) appScreen.style.display = "none";
@@ -55,72 +49,169 @@ function showApp() {
   if (appScreen) appScreen.style.display = "flex";
 }
 
-// LOGIN GOOGLE
 loginButton?.addEventListener("click", async () => {
   loginButton.disabled = true;
   if (loginError) loginError.textContent = "";
 
   try {
-    const result = await signInWithPopup(auth, provider);
-    currentUser = result.user;
-    showApp();
-
+    await signInWithPopup(auth, provider);
   } catch (error) {
     console.error("Erro Firebase:", error);
-
     if (loginError) {
-      loginError.textContent =
-        "Erro no login: " + error.code + " — " + error.message;
+      loginError.textContent = error.code + ": " + error.message;
     }
-
     loginButton.disabled = false;
   }
 });
 
-// LOGOUT
 logoutButton?.addEventListener("click", async () => {
   try {
     await signOut(auth);
     history = [];
-    currentUser = null;
-    showLogin();
   } catch (error) {
     console.error("Erro ao sair:", error);
   }
 });
 
-// MONITORAMENTO DA SESSÃO
-onAuthStateChanged(auth, user => {
+onAuthStateChanged(auth, async user => {
   currentUser = user;
 
   if (user) {
     showApp();
-
-    console.log("JARVIS conectado:", user.email);
-
-    if (loginError) loginError.textContent = "";
-
+    await updateImageUsage();
   } else {
     showLogin();
-    console.log("Usuário não autenticado.");
   }
 
   if (loginButton) loginButton.disabled = false;
 });
 
-// ADICIONAR MENSAGENS
 function addMessage(text, role) {
   const element = document.createElement("div");
   element.className = "msg " + role;
   element.textContent = text;
-
   chat.appendChild(element);
   chat.scrollTop = chat.scrollHeight;
-
   return element;
 }
 
-// ENVIAR MENSAGEM PARA A IA
+function addImage(imageData, mimeType, prompt) {
+  const wrapper = document.createElement("div");
+  wrapper.className = "msg assistant";
+
+  const title = document.createElement("p");
+  title.textContent = "Imagem gerada pelo JARVIS";
+  wrapper.appendChild(title);
+
+  const image = document.createElement("img");
+  image.src = `data:${mimeType};base64,${imageData}`;
+  image.alt = prompt;
+  image.style.width = "100%";
+  image.style.maxWidth = "512px";
+  image.style.borderRadius = "12px";
+  image.style.display = "block";
+  wrapper.appendChild(image);
+
+  const download = document.createElement("a");
+  download.href = image.src;
+  download.download = "jarvis-imagem.png";
+  download.textContent = "⬇ Baixar imagem";
+  download.style.display = "inline-block";
+  download.style.marginTop = "12px";
+  wrapper.appendChild(download);
+
+  chat.appendChild(wrapper);
+  chat.scrollTop = chat.scrollHeight;
+}
+
+async function getToken() {
+  if (!currentUser) throw new Error("Faça login para continuar.");
+  return await currentUser.getIdToken();
+}
+
+async function updateImageUsage() {
+  if (!currentUser) return;
+
+  try {
+    const token = await getToken();
+
+    const response = await fetch("/api/image-usage", {
+      headers: { Authorization: "Bearer " + token }
+    });
+
+    const data = await response.json();
+
+    if (!response.ok) throw new Error(data.error);
+
+    let counter = document.getElementById("image-counter");
+
+    if (!counter) {
+      counter = document.createElement("div");
+      counter.id = "image-counter";
+      counter.style.textAlign = "center";
+      counter.style.padding = "8px";
+      counter.style.fontSize = "13px";
+
+      const composer = document.getElementById("composer");
+      composer?.parentNode.insertBefore(counter, composer);
+    }
+
+    counter.textContent =
+      `Imagens disponíveis hoje: ${data.remaining} de ${data.limit}`;
+
+  } catch (error) {
+    console.error("Erro no contador:", error);
+  }
+}
+
+async function generateImage(prompt) {
+  prompt = prompt.trim();
+
+  if (!prompt) {
+    addMessage("Descreva a imagem que deseja gerar.", "assistant");
+    return;
+  }
+
+  if (!currentUser) {
+    addMessage("Faça login para gerar imagens.", "assistant");
+    return;
+  }
+
+  const welcome = document.getElementById("welcome");
+  if (welcome) welcome.remove();
+
+  const pending = addMessage("Criando sua imagem... aguarde.", "assistant");
+
+  try {
+    const token = await getToken();
+
+    const response = await fetch("/api/generate-image", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + token
+      },
+      body: JSON.stringify({ prompt })
+    });
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(data.error || "Falha ao gerar imagem.");
+    }
+
+    pending.remove();
+
+    addImage(data.image, data.mime_type, prompt);
+    await updateImageUsage();
+
+  } catch (error) {
+    console.error("Erro na geração:", error);
+    pending.textContent = "Erro ao gerar imagem: " + error.message;
+    await updateImageUsage();
+  }
+}
+
 async function submit(text) {
   text = (text || input.value).trim();
 
@@ -131,11 +222,7 @@ async function submit(text) {
 
   input.value = "";
 
-  history.push({
-    role: "user",
-    content: text
-  });
-
+  history.push({ role: "user", content: text });
   addMessage(text, "user");
 
   send.disabled = true;
@@ -144,17 +231,15 @@ async function submit(text) {
   const pending = addMessage("JARVIS está pensando...", "assistant");
 
   try {
-    const token = await currentUser.getIdToken();
+    const token = await getToken();
 
     const response = await fetch("/api/chat", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "Authorization": "Bearer " + token
+        Authorization: "Bearer " + token
       },
-      body: JSON.stringify({
-        messages: history
-      })
+      body: JSON.stringify({ messages: history })
     });
 
     const data = await response.json();
@@ -163,16 +248,10 @@ async function submit(text) {
       throw new Error(data.error || "Falha ao conversar com o JARVIS.");
     }
 
-    pending.textContent = data.reply || "Não recebi uma resposta da IA.";
-
-    history.push({
-      role: "assistant",
-      content: data.reply
-    });
+    pending.textContent = data.reply;
+    history.push({ role: "assistant", content: data.reply });
 
   } catch (error) {
-    console.error("Erro na IA:", error);
-
     pending.textContent = "Erro: " + error.message;
     history.pop();
 
@@ -184,13 +263,29 @@ async function submit(text) {
   }
 }
 
-// FORMULÁRIO
+// BOTÃO DE GERAR IMAGEM
+const imageButton = document.createElement("button");
+imageButton.type = "button";
+imageButton.id = "generate-image-button";
+imageButton.textContent = "GERAR IMAGEM";
+imageButton.style.padding = "12px 18px";
+imageButton.style.margin = "8px";
+imageButton.style.cursor = "pointer";
+imageButton.style.borderRadius = "10px";
+
+form?.parentNode.insertBefore(imageButton, form);
+
+imageButton.addEventListener("click", () => {
+  generateImage(input.value);
+  input.value = "";
+});
+
+// FORMULÁRIO DO CHAT
 form?.addEventListener("submit", event => {
   event.preventDefault();
   submit();
 });
 
-// ENTER PARA ENVIAR
 input?.addEventListener("keydown", event => {
   if (event.key === "Enter" && !event.shiftKey) {
     event.preventDefault();
@@ -198,11 +293,8 @@ input?.addEventListener("keydown", event => {
   }
 });
 
-// SUGESTÕES DE MENSAGENS
 document.querySelectorAll("[data-prompt]").forEach(button => {
-  button.addEventListener("click", () => {
-    submit(button.dataset.prompt);
-  });
+  button.addEventListener("click", () => submit(button.dataset.prompt));
 });
 
-console.log("J.A.R.V.I.S AI Studio iniciado.");
+console.log("JARVIS AI Studio iniciado com geração de imagens.");
